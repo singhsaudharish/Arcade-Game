@@ -195,7 +195,3 @@ npm run build
 npm run preview
 ```
 
-### Admin Credentials
-- **Username:** `admin`
-- **Password:** `cyberarcade2099`
-*(Configurable anytime in `src/config/site.js`)*
