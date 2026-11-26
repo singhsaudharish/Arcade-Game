@@ -1,0 +1,19 @@
+{
+  "name": "ARCADE ZONE — Play. Compete. Repeat.",
+  "short_name": "ARCADE ZONE",
+  "description": "Next-generation browser gaming platform with high-speed cyberpunk runners, arcade classics, and instant WebGL action.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070415",
+  "theme_color": "#00f3ff",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "64x64 128x128 256x256 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["games", "entertainment", "arcade"]
+}
+

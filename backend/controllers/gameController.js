@@ -1,0 +1,507 @@
+
+import Game from "../models/Game.js";
+import {
+  validateAndExtractZip,
+  cleanupUploadedZip
+} from "../middleware/uploadMiddleware.js";
+
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const BACKEND_ROOT = path.resolve(__dirname, "..");
+const UPLOADS_ROOT = path.join(BACKEND_ROOT, "uploads", "games");
+
+const createSlug = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+const parseArray = (value, fallback = []) => {
+  if (Array.isArray(value)) return value;
+
+  if (typeof value !== "string" || !value.trim()) {
+    return fallback;
+  }
+
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return value.split(",").map((item) => item.trim()).filter(Boolean);
+  }
+};
+
+const parseBoolean = (value, fallback = false) => {
+  if (value === undefined || value === null || value === "") {
+    return fallback;
+  }
+
+  return value === true || value === "true";
+};
+
+const validateHostedUrl = (value) => {
+  try {
+    const url = new URL(value);
+
+    if (url.protocol !== "https:") {
+      return false;
+    }
+
+    if (url.username || url.password) {
+      return false;
+    }
+
+    if (
+      url.hostname === "localhost" ||
+      url.hostname.endsWith(".localhost") ||
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "::1" ||
+      url.hostname.startsWith("10.") ||
+      url.hostname.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(url.hostname)
+    ) {
+      return false;
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const findIndexHtml = async (directory) => {
+  const entries = await fs.promises.readdir(directory, {
+    withFileTypes: true
+  });
+
+  for (const entry of entries) {
+    const fullPath = path.join(directory, entry.name);
+
+    if (
+      entry.isFile() &&
+      entry.name.toLowerCase() === "index.html"
+    ) {
+      return fullPath;
+    }
+
+    if (entry.isDirectory()) {
+      const result = await findIndexHtml(fullPath);
+
+      if (result) return result;
+    }
+  }
+
+  return null;
+};
+
+const buildGameData = (body, defaults = {}) => ({
+  title: String(body.title || defaults.title || "").trim(),
+  category: String(body.category || defaults.category || "arcade").trim(),
+  categoryName: String(
+    body.categoryName || defaults.categoryName || body.category || "Arcade"
+  ).trim(),
+  shortDescription: String(
+    body.shortDescription || defaults.shortDescription || ""
+  ).trim(),
+  fullDescription: String(
+    body.fullDescription || defaults.fullDescription || ""
+  ).trim(),
+  thumbnail: String(body.thumbnail || defaults.thumbnail || "").trim(),
+  banner: String(body.banner || defaults.banner || "").trim(),
+  developer: String(body.developer || defaults.developer || "ARCADE ZONE").trim(),
+  aspectRatio: String(body.aspectRatio || defaults.aspectRatio || "16:9"),
+  highScoreKey: String(
+    body.highScoreKey || defaults.highScoreKey || ""
+  ).trim(),
+  tags: parseArray(body.tags, defaults.tags || []),
+  controls: parseArray(body.controls, defaults.controls || []),
+  featured: parseBoolean(body.featured, defaults.featured || false),
+  isPopular: parseBoolean(body.isPopular, defaults.isPopular || false),
+  isNew: parseBoolean(body.isNew, defaults.isNew || true),
+  published: parseBoolean(body.published, defaults.published ?? true),
+  isActive: parseBoolean(body.isActive, defaults.isActive ?? true)
+});
+
+const makeUniqueId = async (title) => {
+  const base = createSlug(title) || "new-game";
+  let id = base;
+  let counter = 1;
+
+  while (await Game.exists({ id })) {
+    id = `${base}-${counter}`;
+    counter += 1;
+  }
+
+  return id;
+};
+
+const sendError = (res, status, message) =>
+  res.status(status).json({
+    success: false,
+    message
+  });
+
+/* =========================================
+   PUBLIC: GET PUBLISHED GAMES
+========================================= */
+
+export const getPublishedGames = async (req, res) => {
+  try {
+    const games = await Game.find({
+      published: true,
+      isActive: true
+    })
+      .select("-uploadPath -originalFilename -fileSize -checksum")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.json({
+      success: true,
+      count: games.length,
+      games
+    });
+  } catch (error) {
+    console.error("Get published games error:", error);
+
+    return sendError(res, 500, "Unable to load games.");
+  }
+};
+
+/* =========================================
+   PUBLIC: GET ONE PUBLISHED GAME
+========================================= */
+
+export const getPublishedGame = async (req, res) => {
+  try {
+    const game = await Game.findOne({
+      id: req.params.id,
+      published: true,
+      isActive: true
+    })
+      .select("-uploadPath -originalFilename -fileSize -checksum")
+      .lean();
+
+    if (!game) {
+      return sendError(res, 404, "Game not found.");
+    }
+
+    return res.json({
+      success: true,
+      game
+    });
+  } catch (error) {
+    console.error("Get game error:", error);
+
+    return sendError(res, 500, "Unable to load this game.");
+  }
+};
+
+/* =========================================
+   ADMIN: GET ALL GAMES
+========================================= */
+
+export const getAdminGames = async (req, res) => {
+  try {
+    const games = await Game.find({})
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.json({
+      success: true,
+      count: games.length,
+      games
+    });
+  } catch (error) {
+    console.error("Get admin games error:", error);
+
+    return sendError(res, 500, "Unable to load admin games.");
+  }
+};
+
+/* =========================================
+   ADMIN: CREATE HOSTED GAME
+========================================= */
+
+export const createHostedGame = async (req, res) => {
+  try {
+    const { title, gameUrl } = req.body;
+
+    if (!title?.trim()) {
+      return sendError(res, 400, "Game title is required.");
+    }
+
+    if (!gameUrl || !validateHostedUrl(gameUrl)) {
+      return sendError(
+        res,
+        400,
+        "Enter a valid public HTTPS game URL."
+      );
+    }
+
+    const id = await makeUniqueId(title);
+    const slug = id;
+
+    const game = await Game.create({
+      id,
+      slug,
+      ...buildGameData(req.body),
+      gameType: "iframe",
+      gameUrl,
+      storageType: "hosted",
+      createdBy: req.player._id
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Hosted game added successfully.",
+      game
+    });
+  } catch (error) {
+    console.error("Create hosted game error:", error);
+
+    if (error.code === 11000) {
+      return sendError(res, 409, "A game with this identifier already exists.");
+    }
+
+    return sendError(res, 500, "Unable to create hosted game.");
+  }
+};
+
+/* =========================================
+   ADMIN: UPLOAD ZIP GAME
+========================================= */
+
+export const uploadGame = async (req, res) => {
+  let gameDirectory = null;
+
+  try {
+    if (!req.file) {
+      return sendError(res, 400, "Please select a ZIP game file.");
+    }
+
+    const { title } = req.body;
+
+    if (!title?.trim()) {
+      await cleanupUploadedZip(req.file.path);
+      return sendError(res, 400, "Game title is required.");
+    }
+
+    const id = await makeUniqueId(title);
+    const slug = id;
+
+    gameDirectory = path.join(UPLOADS_ROOT, id);
+
+    await fs.promises.mkdir(UPLOADS_ROOT, { recursive: true });
+
+    const extraction = await validateAndExtractZip(
+      req.file.path,
+      gameDirectory
+    );
+
+    const indexPath = await findIndexHtml(gameDirectory);
+
+    if (!indexPath) {
+      throw new Error("No index.html file was found in the ZIP archive.");
+    }
+
+    const relativeIndexPath = path
+      .relative(gameDirectory, indexPath)
+      .split(path.sep)
+      .join("/");
+
+    const gameUrl = `/uploaded-games/${id}/${relativeIndexPath}`;
+
+    const checksum = await new Promise((resolve, reject) => {
+      const hash = crypto.createHash("sha256");
+      const stream = fs.createReadStream(req.file.path);
+
+      stream.on("data", (chunk) => hash.update(chunk));
+      stream.on("error", reject);
+      stream.on("end", () => resolve(hash.digest("hex")));
+    });
+
+    const game = await Game.create({
+      id,
+      slug,
+      ...buildGameData(req.body),
+      gameType: "iframe",
+      gameUrl,
+      storageType: "upload",
+      originalFilename: req.file.originalname,
+      uploadPath: path.relative(BACKEND_ROOT, gameDirectory),
+      fileSize: extraction.totalSize,
+      checksum,
+      createdBy: req.player._id
+    });
+
+    await cleanupUploadedZip(req.file.path);
+
+    return res.status(201).json({
+      success: true,
+      message: "Game uploaded and saved successfully.",
+      game
+    });
+  } catch (error) {
+    console.error("Upload game error:", error);
+
+    if (req.file?.path) {
+      await cleanupUploadedZip(req.file.path);
+    }
+
+    if (gameDirectory) {
+      await fs.promises.rm(gameDirectory, {
+        recursive: true,
+        force: true
+      }).catch(() => {});
+    }
+
+    if (error.code === 11000) {
+      return sendError(res, 409, "A game with this identifier already exists.");
+    }
+
+    return sendError(
+      res,
+      400,
+      error.message || "Unable to upload this game."
+    );
+  }
+};
+
+/* =========================================
+   ADMIN: UPDATE GAME
+========================================= */
+
+export const updateGame = async (req, res) => {
+  try {
+    const game = await Game.findOne({ id: req.params.id });
+
+    if (!game) {
+      return sendError(res, 404, "Game not found.");
+    }
+
+    const allowedFields = [
+      "title",
+      "category",
+      "categoryName",
+      "shortDescription",
+      "fullDescription",
+      "thumbnail",
+      "banner",
+      "developer",
+      "aspectRatio",
+      "highScoreKey"
+    ];
+
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) {
+        game[field] = String(req.body[field]).trim();
+      }
+    }
+
+    if (req.body.tags !== undefined) {
+      game.tags = parseArray(req.body.tags);
+    }
+
+    if (req.body.controls !== undefined) {
+      game.controls = parseArray(req.body.controls);
+    }
+
+    const booleanFields = [
+      "featured",
+      "isPopular",
+      "isNew",
+      "published",
+      "isActive"
+    ];
+
+    for (const field of booleanFields) {
+      if (req.body[field] !== undefined) {
+        game[field] = parseBoolean(req.body[field]);
+      }
+    }
+
+    if (req.body.gameUrl !== undefined) {
+      if (
+        game.storageType === "hosted" &&
+        !validateHostedUrl(req.body.gameUrl)
+      ) {
+        return sendError(res, 400, "Enter a valid public HTTPS game URL.");
+      }
+
+      if (game.storageType !== "hosted") {
+        return sendError(
+          res,
+          400,
+          "The game URL for an uploaded or local game cannot be changed here."
+        );
+      }
+
+      game.gameUrl = req.body.gameUrl;
+    }
+
+    await game.save();
+
+    return res.json({
+      success: true,
+      message: "Game updated successfully.",
+      game
+    });
+  } catch (error) {
+    console.error("Update game error:", error);
+
+    return sendError(res, 500, "Unable to update game.");
+  }
+};
+
+/* =========================================
+   ADMIN: DELETE GAME
+========================================= */
+
+export const deleteGame = async (req, res) => {
+  try {
+    const game = await Game.findOne({ id: req.params.id });
+
+    if (!game) {
+      return sendError(res, 404, "Game not found.");
+    }
+
+    if (game.storageType === "local") {
+      return sendError(
+        res,
+        400,
+        "Built-in games cannot be deleted from the server catalog."
+      );
+    }
+
+    if (game.storageType === "upload") {
+      const safeDirectory = path.resolve(UPLOADS_ROOT, game.id);
+
+      if (!safeDirectory.startsWith(UPLOADS_ROOT + path.sep)) {
+        return sendError(res, 400, "Invalid game storage path.");
+      }
+
+      await fs.promises.rm(safeDirectory, {
+        recursive: true,
+        force: true
+      });
+    }
+
+    await Game.deleteOne({ _id: game._id });
+
+    return res.json({
+      success: true,
+      message: "Game deleted successfully."
+    });
+  } catch (error) {
+    console.error("Delete game error:", error);
+
+    return sendError(res, 500, "Unable to delete game.");
+  }
+};

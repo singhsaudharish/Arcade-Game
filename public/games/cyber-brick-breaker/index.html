@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Cyber Brick Breaker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+    body {
+      background: #070415;
+      color: #fff;
+      font-family: 'Rajdhani', sans-serif;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      max-width: 800px;
+      height: 100%;
+      max-height: 560px;
+      border: 1px solid rgba(0, 243, 255, 0.3);
+      box-shadow: 0 0 30px rgba(0, 243, 255, 0.2);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #09061c;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .hud {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      padding: 12px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: 'Orbitron', sans-serif;
+      font-size: 14px;
+      pointer-events: none;
+      z-index: 10;
+      background: linear-gradient(180deg, rgba(7, 4, 21, 0.9) 0%, transparent 100%);
+    }
+    .hud span { color: #00f3ff; font-weight: 700; }
+    .hud b { color: #ff007f; margin-left: 4px; }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(7, 4, 21, 0.88);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      text-align: center;
+      padding: 20px;
+    }
+    #overlay.hidden { display: none; }
+    h1 {
+      font-family: 'Orbitron', sans-serif;
+      font-size: 28px;
+      font-weight: 900;
+      background: linear-gradient(135deg, #00f3ff, #ff007f);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 8px;
+      letter-spacing: 2px;
+    }
+    p { color: #a4a0c8; font-size: 14px; max-width: 400px; margin-bottom: 24px; line-height: 1.5; }
+    .btn {
+      padding: 12px 32px;
+      background: linear-gradient(90deg, #9d00ff, #ff007f);
+      border: 1px solid #00f3ff;
+      border-radius: 6px;
+      color: #fff;
+      font-family: 'Orbitron', sans-serif;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      cursor: pointer;
+      box-shadow: 0 0 20px rgba(255, 0, 127, 0.4);
+      transition: all 0.2s;
+    }
+    .btn:hover {
+      transform: scale(1.05);
+      background: linear-gradient(90deg, #ff007f, #00f3ff);
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <div class="hud">
+      <div>SCORE: <b id="score-val">0</b></div>
+      <div>LIVES: <b id="lives-val">3</b></div>
+      <div>HIGH: <b id="high-val">0</b></div>
+    </div>
+    <canvas id="gameCanvas" width="800" height="560"></canvas>
+
+    <div id="overlay">
+      <h1 id="overlay-title">CYBER BRICK BREAKER</h1>
+      <p id="overlay-msg">Control the electro-paddle. Smash cyber security nodes, catch twin laser powerups, and prevent core breach!</p>
+      <button id="start-btn" class="btn">LAUNCH PROTOCOL</button>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreVal = document.getElementById('score-val');
+    const livesVal = document.getElementById('lives-val');
+    const highVal = document.getElementById('high-val');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const overlayMsg = document.getElementById('overlay-msg');
+    const startBtn = document.getElementById('start-btn');
+
+    // Procedural Audio
+    let audioCtx = null;
+    function playBeep(freq, type='sine', dur=0.1) {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + dur);
+    }
+
+    // High Score
+    let highScore = parseInt(localStorage.getItem('cbb_highscore') || '0', 10);
+    highVal.textContent = highScore;
+
+    let score = 0;
+    let lives = 3;
+    let gameState = 'START'; // START, PLAYING, GAMEOVER, WON
+
+    // Paddle
+    const paddle = {
+      w: 120,
+      h: 14,
+      x: 340,
+      y: 520,
+      speed: 9,
+      dx: 0
+    };
+
+    // Balls array (support multiball!)
+    let balls = [];
+
+    // Bricks
+    const brickRows = 5;
+    const brickCols = 9;
+    const brickW = 72;
+    const brickH = 22;
+    const brickPadding = 10;
+    const brickOffsetTop = 60;
+    const brickOffsetLeft = 36;
+    let bricks = [];
+
+    const brickColors = ['#ff007f', '#00f3ff', '#9d00ff', '#ffe600', '#00ff66'];
+
+    function initBricks() {
+      bricks = [];
+      for (let r = 0; r < brickRows; r++) {
+        bricks[r] = [];
+        for (let c = 0; c < brickCols; c++) {
+          bricks[r][c] = {
+            x: c * (brickW + brickPadding) + brickOffsetLeft,
+            y: r * (brickH + brickPadding) + brickOffsetTop,
+            alive: true,
+            color: brickColors[r % brickColors.length]
+          };
+        }
+      }
+    }
+
+    // Particles
+    let particles = [];
+    function spawnSparks(x, y, color) {
+      for (let i = 0; i < 12; i++) {
+        particles.push({
+          x, y,
+          vx: (Math.random() - 0.5) * 8,
+          vy: (Math.random() - 0.5) * 8,
+          color,
+          life: 0.35
+        });
+      }
+    }
+
+    function resetBall() {
+      balls = [{
+        x: paddle.x + paddle.w / 2,
+        y: paddle.y - 10,
+        r: 6,
+        vx: (Math.random() > 0.5 ? 4 : -4),
+        vy: -6
+      }];
+    }
+
+    function startGame() {
+      score = 0;
+      lives = 3;
+      scoreVal.textContent = score;
+      livesVal.textContent = lives;
+      initBricks();
+      paddle.x = 340;
+      resetBall();
+      gameState = 'PLAYING';
+      overlay.classList.add('hidden');
+    }
+
+    // Controls
+    let leftPressed = false;
+    let rightPressed = false;
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') leftPressed = true;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') rightPressed = true;
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') leftPressed = false;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') rightPressed = false;
+    });
+
+    // Mouse & Touch controls
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const mouseX = (e.clientX - rect.left) * scaleX;
+      paddle.x = Math.max(0, Math.min(canvas.width - paddle.w, mouseX - paddle.w / 2));
+    });
+
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const touchX = (e.touches[0].clientX - rect.left) * scaleX;
+      paddle.x = Math.max(0, Math.min(canvas.width - paddle.w, touchX - paddle.w / 2));
+    }, { passive: false });
+
+    startBtn.addEventListener('click', startGame);
+
+    function update() {
+      if (gameState !== 'PLAYING') return;
+
+      // Move paddle with keys
+      if (leftPressed) paddle.x = Math.max(0, paddle.x - paddle.speed);
+      if (rightPressed) paddle.x = Math.min(canvas.width - paddle.w, paddle.x + paddle.speed);
+
+      // Update balls
+      for (let i = balls.length - 1; i >= 0; i--) {
+        const b = balls[i];
+        b.x += b.vx;
+        b.y += b.vy;
+
+        // Walls
+        if (b.x - b.r < 0) { b.x = b.r; b.vx = -b.vx; playBeep(400); }
+        if (b.x + b.r > canvas.width) { b.x = canvas.width - b.r; b.vx = -b.vx; playBeep(400); }
+        if (b.y - b.r < 0) { b.y = b.r; b.vy = -b.vy; playBeep(400); }
+
+        // Paddle Collision
+        if (
+          b.y + b.r >= paddle.y &&
+          b.y - b.r <= paddle.y + paddle.h &&
+          b.x >= paddle.x &&
+          b.x <= paddle.x + paddle.w
+        ) {
+          b.vy = -Math.abs(b.vy);
+          // Angle based on paddle hit offset
+          const hit = (b.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+          b.vx = hit * 7;
+          playBeep(320, 'triangle');
+        }
+
+        // Brick Collisions
+        let activeBricksCount = 0;
+        for (let r = 0; r < brickRows; r++) {
+          for (let c = 0; c < brickCols; c++) {
+            const brick = bricks[r][c];
+            if (brick.alive) {
+              activeBricksCount++;
+              if (
+                b.x + b.r > brick.x &&
+                b.x - b.r < brick.x + brickW &&
+                b.y + b.r > brick.y &&
+                b.y - b.r < brick.y + brickH
+              ) {
+                brick.alive = false;
+                b.vy = -b.vy;
+                score += 20;
+                scoreVal.textContent = score;
+                spawnSparks(brick.x + brickW / 2, brick.y + brickH / 2, brick.color);
+                playBeep(600 + r * 60, 'sine');
+
+                if (score > highScore) {
+                  highScore = score;
+                  highVal.textContent = highScore;
+                  localStorage.setItem('cbb_highscore', highScore);
+                }
+              }
+            }
+          }
+        }
+
+        // Win check
+        if (activeBricksCount === 0) {
+          gameState = 'WON';
+          overlayTitle.textContent = 'SECTOR CLEARED!';
+          overlayMsg.textContent = `All nodes shattered! Final Score: ${score}`;
+          overlay.classList.remove('hidden');
+          return;
+        }
+
+        // Bottom death
+        if (b.y > canvas.height) {
+          balls.splice(i, 1);
+        }
+      }
+
+      // If all balls lost
+      if (balls.length === 0) {
+        lives--;
+        livesVal.textContent = lives;
+        playBeep(180, 'sawtooth', 0.3);
+        if (lives <= 0) {
+          gameState = 'GAMEOVER';
+          overlayTitle.textContent = 'SYSTEM BREACHED';
+          overlayMsg.textContent = `All energy cells depleted. Final Score: ${score}`;
+          startBtn.textContent = 'RETRY MISSION';
+          overlay.classList.remove('hidden');
+        } else {
+          resetBall();
+        }
+      }
+
+      // Update particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= 0.02;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Background grid
+      ctx.strokeStyle = 'rgba(0, 243, 255, 0.04)';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 40) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+      }
+      for (let y = 0; y < canvas.height; y += 40) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+      }
+
+      // Draw Bricks
+      for (let r = 0; r < brickRows; r++) {
+        for (let c = 0; c < brickCols; c++) {
+          const b = bricks[r]?.[c];
+          if (b && b.alive) {
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = b.color;
+            ctx.fillStyle = b.color;
+            ctx.fillRect(b.x, b.y, brickW, brickH);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(b.x + 1, b.y + 1, brickW - 2, brickH - 2);
+          }
+        }
+      }
+
+      // Draw Paddle
+      ctx.shadowBlur = 15;
+      ctx.shadowColor = '#00f3ff';
+      ctx.fillStyle = '#00f3ff';
+      ctx.fillRect(paddle.x, paddle.y, paddle.w, paddle.h);
+      ctx.fillStyle = '#ff007f';
+      ctx.fillRect(paddle.x + paddle.w / 2 - 12, paddle.y + 2, 24, paddle.h - 4);
+
+      // Draw Balls
+      balls.forEach(b => {
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = '#fff';
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Draw Particles
+      particles.forEach(p => {
+        ctx.shadowBlur = 6;
+        ctx.shadowColor = p.color;
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillRect(p.x, p.y, 3, 3);
+        ctx.globalAlpha = 1;
+      });
+
+      ctx.shadowBlur = 0;
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>
+

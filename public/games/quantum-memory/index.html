@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Quantum Memory Matrix</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+    body {
+      background: #060314;
+      color: #fff;
+      font-family: 'Rajdhani', sans-serif;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #matrix-container {
+      position: relative;
+      width: 100%;
+      max-width: 600px;
+      padding: 24px;
+      border: 1px solid rgba(0, 243, 255, 0.3);
+      box-shadow: 0 0 35px rgba(0, 243, 255, 0.2);
+      border-radius: 14px;
+      background: #09051d;
+      text-align: center;
+    }
+    .hud {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 20px;
+      font-family: 'Orbitron', sans-serif;
+      font-size: 13px;
+      color: #00f3ff;
+      border-bottom: 1px solid rgba(0, 243, 255, 0.2);
+      padding-bottom: 10px;
+    }
+    .hud b { color: #ff007f; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .card {
+      aspect-ratio: 1;
+      background: rgba(18, 11, 48, 0.9);
+      border: 1px solid rgba(0, 243, 255, 0.25);
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+      cursor: pointer;
+      transition: all 0.25s ease;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+    }
+    .card:hover {
+      border-color: #00f3ff;
+      transform: scale(1.04);
+      box-shadow: 0 0 15px rgba(0, 243, 255, 0.4);
+    }
+    .card.flipped {
+      background: rgba(0, 243, 255, 0.15);
+      border-color: #00f3ff;
+      transform: rotateY(180deg);
+    }
+    .card.matched {
+      background: rgba(0, 255, 102, 0.2);
+      border-color: #00ff66;
+      box-shadow: 0 0 15px rgba(0, 255, 102, 0.4);
+      cursor: default;
+    }
+    #msg {
+      font-family: 'Orbitron', sans-serif;
+      font-size: 14px;
+      color: #ffe600;
+      min-height: 24px;
+    }
+    .btn {
+      margin-top: 15px;
+      padding: 10px 24px;
+      background: linear-gradient(90deg, #9d00ff, #ff007f);
+      border: 1px solid #00f3ff;
+      border-radius: 6px;
+      color: #fff;
+      font-family: 'Orbitron', sans-serif;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="matrix-container">
+    <div class="hud">
+      <div>SCORE: <b id="score-val">0</b></div>
+      <div>TIME: <b id="time-val">60s</b></div>
+      <div>HIGH: <b id="high-val">0</b></div>
+    </div>
+
+    <div class="grid" id="grid"></div>
+    <div id="msg">INITIALIZING CIPHER GRID...</div>
+    <button class="btn" id="restart-btn">REBOOT MATRIX</button>
+  </div>
+
+  <script>
+    const grid = document.getElementById('grid');
+    const scoreVal = document.getElementById('score-val');
+    const timeVal = document.getElementById('time-val');
+    const highVal = document.getElementById('high-val');
+    const msg = document.getElementById('msg');
+    const restartBtn = document.getElementById('restart-btn');
+
+    const icons = ['⚡', '💎', '👾', '🚀', '🔮', '🧬', '🛡️', '🔑'];
+    let deck = [...icons, ...icons];
+
+    let audioCtx = null;
+    function playTone(freq, dur=0.1) {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(); osc.stop(audioCtx.currentTime + dur);
+    }
+
+    let highScore = parseInt(localStorage.getItem('qmm_highscore') || '0', 10);
+    highVal.textContent = highScore;
+
+    let score = 0;
+    let timeLeft = 60;
+    let timer = null;
+    let firstCard = null;
+    let secondCard = null;
+    let lockBoard = false;
+    let matchedPairs = 0;
+
+    function shuffle(arr) {
+      return arr.sort(() => Math.random() - 0.5);
+    }
+
+    function initGame() {
+      if (timer) clearInterval(timer);
+      grid.innerHTML = '';
+      score = 0;
+      matchedPairs = 0;
+      timeLeft = 60;
+      scoreVal.textContent = score;
+      timeVal.textContent = timeLeft + 's';
+      msg.textContent = 'MATCH IDENTICAL QUANTUM GLYPHS';
+      firstCard = null;
+      secondCard = null;
+      lockBoard = false;
+
+      const shuffled = shuffle([...deck]);
+      shuffled.forEach(symbol => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.dataset.symbol = symbol;
+        card.innerHTML = '<span>?</span>';
+        card.addEventListener('click', flipCard);
+        grid.appendChild(card);
+      });
+
+      timer = setInterval(() => {
+        timeLeft--;
+        timeVal.textContent = timeLeft + 's';
+        if (timeLeft <= 0) {
+          clearInterval(timer);
+          msg.textContent = 'TIME EXPIRED // ICE TRACE DETECTED';
+          lockBoard = true;
+        }
+      }, 1000);
+    }
+
+    function flipCard() {
+      if (lockBoard) return;
+      if (this === firstCard) return;
+
+      this.classList.add('flipped');
+      this.innerHTML = `<span>${this.dataset.symbol}</span>`;
+      playTone(450);
+
+      if (!firstCard) {
+        firstCard = this;
+        return;
+      }
+
+      secondCard = this;
+      checkForMatch();
+    }
+
+    function checkForMatch() {
+      const isMatch = firstCard.dataset.symbol === secondCard.dataset.symbol;
+      if (isMatch) {
+        disableCards();
+      } else {
+        unflipCards();
+      }
+    }
+
+    function disableCards() {
+      firstCard.classList.add('matched');
+      secondCard.classList.add('matched');
+      score += 100;
+      scoreVal.textContent = score;
+      matchedPairs++;
+      playTone(850, 0.2);
+
+      if (score > highScore) {
+        highScore = score;
+        highVal.textContent = highScore;
+        localStorage.setItem('qmm_highscore', highScore);
+      }
+
+      if (matchedPairs === icons.length) {
+        clearInterval(timer);
+        msg.textContent = `BREACH SUCCESSFUL! Final Score: ${score + timeLeft * 10}`;
+        playTone(1200, 0.4);
+      }
+
+      resetBoard();
+    }
+
+    function unflipCards() {
+      lockBoard = true;
+      setTimeout(() => {
+        firstCard.classList.remove('flipped');
+        secondCard.classList.remove('flipped');
+        firstCard.innerHTML = '<span>?</span>';
+        secondCard.innerHTML = '<span>?</span>';
+        resetBoard();
+      }, 800);
+    }
+
+    function resetBoard() {
+      [firstCard, secondCard] = [null, null];
+      lockBoard = false;
+    }
+
+    restartBtn.addEventListener('click', initGame);
+    initGame();
+  </script>
+</body>
+</html>
+

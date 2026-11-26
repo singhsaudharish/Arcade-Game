@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Neon Street Racing - 3D Cyberpunk Highway</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Three.js Canvas Container -->
+  <div id="canvas-container"></div>
+
+  <!-- Screen FX Overlays -->
+  <div class="scanlines"></div>
+  <div id="speed-lines" class="speed-lines"></div>
+  <div id="crash-overlay"></div>
+  <div id="notification-toast">OVERCHARGED!</div>
+
+  <!-- Countdown Overlay -->
+  <div id="countdown-screen" class="hidden">
+    <div id="countdown-num" class="countdown-number">3</div>
+  </div>
+
+  <!-- In-Race HUD -->
+  <div id="race-hud" class="hidden">
+    <!-- Top Row -->
+    <div class="hud-top">
+      <div class="hud-pill">
+        <span class="hud-label">POSITION / TIME</span>
+        <span id="pos-val" class="hud-value position-badge">1ST</span>
+      </div>
+
+      <div class="hud-pill coins-badge">
+        <span class="coin-icon"></span>
+        <span class="hud-value coins-val">0</span>
+      </div>
+
+      <div class="hud-pill">
+        <span class="hud-label">DISTANCE</span>
+        <span id="dist-val" class="hud-value" style="color: var(--neon-cyan);">0 M</span>
+      </div>
+
+      <div class="hud-pill">
+        <span class="hud-label">SCORE</span>
+        <span id="score-val" class="hud-value">0</span>
+      </div>
+
+      <button id="btn-pause" class="icon-btn" title="Pause Race (Esc / P)">
+        ⏸
+      </button>
+    </div>
+
+    <!-- Bottom Row: Speedometer & Nitro -->
+    <div class="hud-bottom">
+      <div></div> <!-- Left spacing for mobile touch -->
+
+      <div class="speed-cluster">
+        <div class="speed-digits"><span id="speed-val">0</span></div>
+        <div class="speed-unit">KM/H</div>
+
+        <div class="nitro-container">
+          <div class="nitro-header">
+            <span>NITRO BOOST</span>
+            <span>[SHIFT]</span>
+          </div>
+          <div class="nitro-bar-track">
+            <div id="nitro-fill" class="nitro-bar-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Touch Controls -->
+  <div id="mobile-controls">
+    <div class="touch-col">
+      <button id="touch-left" class="touch-btn" aria-label="Steer Left">◀</button>
+      <button id="touch-right" class="touch-btn" aria-label="Steer Right">▶</button>
+    </div>
+
+    <div class="touch-col">
+      <button id="touch-brake" class="touch-btn" aria-label="Brake / Reverse">▼</button>
+      <button id="touch-gas" class="touch-btn" aria-label="Gas / Accelerate">▲</button>
+      <button id="touch-drift" class="touch-btn" aria-label="Handbrake / Drift" style="font-size: 0.75rem;">DRFT</button>
+      <button id="touch-nitro" class="touch-btn nitro-touch" aria-label="Nitro Boost">⚡</button>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       MODALS & MENUS
+       ======================================================================== -->
+
+  <!-- 1. Start Screen Menu -->
+  <div id="start-modal" class="screen-modal">
+    <div class="modal-content">
+      <h1 class="game-title">NEON STREET RACING</h1>
+      <p class="game-subtitle">HIGH-OCTANE CYBERWAY 2099</p>
+
+      <div class="hud-pill coins-badge" style="display: inline-flex; margin-bottom: 16px;">
+        <span class="coin-icon"></span>
+        <span style="font-family: var(--font-heading); font-weight: 700; color: var(--neon-yellow);">
+          BANKED CREDITS: <span class="coins-val">0</span>
+        </span>
+      </div>
+
+      <!-- Mode Selector -->
+      <div class="mode-selector">
+        <div class="mode-card active" data-mode="quick_race">
+          <span class="mode-name">QUICK RACE</span>
+          <p class="mode-desc">Sprint 2,200m against 3 AI rival supercars for 1st place!</p>
+        </div>
+        <div class="mode-card" data-mode="time_trial">
+          <span class="mode-name">TIME TRIAL</span>
+          <p class="mode-desc">Beat the ticking clock checkpoints across dynamic traffic.</p>
+        </div>
+        <div class="mode-card" data-mode="endless">
+          <span class="mode-name">ENDLESS HIGHWAY</span>
+          <p class="mode-desc">Endless traffic survival! High-speed dodging & credit collection.</p>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-start-race" class="cyber-btn">
+          <span>START ENGINE</span>
+        </button>
+        <button id="btn-garage" class="cyber-btn secondary">
+          <span>GARAGE & CARS</span>
+        </button>
+        <button class="icon-btn btn-mute" title="Toggle Sound">
+          🔊
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Garage & Car Showroom Modal -->
+  <div id="garage-modal" class="screen-modal hidden">
+    <div class="modal-content">
+      <h2 class="game-title" style="font-size: 2.2rem;">CYBER GARAGE</h2>
+      <p class="game-subtitle">SELECT & UPGRADE YOUR VEHICLE</p>
+
+      <div class="garage-carousel">
+        <div class="car-header">
+          <button id="car-prev" class="car-nav-btn">◀</button>
+          <span id="garage-car-name" class="car-name-title">CYBER DART V1</span>
+          <button id="car-next" class="car-nav-btn">▶</button>
+        </div>
+
+        <p id="garage-car-desc" style="font-size: 0.85rem; color: #a4a0c8; margin-bottom: 16px;">
+          Aerodynamic street racer with balanced handling and twin rear stabilizer fins.
+        </p>
+
+        <!-- Stats Bars -->
+        <div class="stats-grid">
+          <div class="stat-row">
+            <div class="stat-label-text">
+              <span>TOP SPEED</span>
+              <span>350 KM/H MAX</span>
+            </div>
+            <div class="stat-bar-track">
+              <div id="bar-speed" class="stat-bar-fill" style="width: 60%;"></div>
+            </div>
+          </div>
+
+          <div class="stat-row">
+            <div class="stat-label-text">
+              <span>ACCELERATION</span>
+              <span>HYPER DRIVE</span>
+            </div>
+            <div class="stat-bar-track">
+              <div id="bar-accel" class="stat-bar-fill" style="width: 70%;"></div>
+            </div>
+          </div>
+
+          <div class="stat-row">
+            <div class="stat-label-text">
+              <span>DRIFT & HANDLING</span>
+              <span>PRECISION</span>
+            </div>
+            <div class="stat-bar-track">
+              <div id="bar-handling" class="stat-bar-fill" style="width: 75%;"></div>
+            </div>
+          </div>
+
+          <div class="stat-row">
+            <div class="stat-label-text">
+              <span>NITRO INJECTION</span>
+              <span>TWIN THRUSTER</span>
+            </div>
+            <div class="stat-bar-track">
+              <div class="stat-bar-fill" style="width: 80%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-car-action" class="cyber-btn">
+          <span>SELECT CAR</span>
+        </button>
+        <button id="btn-close-garage" class="cyber-btn secondary">
+          <span>BACK TO MENU</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Pause Modal -->
+  <div id="pause-modal" class="screen-modal hidden">
+    <div class="modal-content">
+      <h2 class="game-title" style="font-size: 2.2rem;">RACE SUSPENDED</h2>
+      <p class="game-subtitle">CIRCUIT PAUSED</p>
+
+      <div class="btn-row">
+        <button id="btn-resume" class="cyber-btn">
+          <span>RESUME RACE</span>
+        </button>
+        <button id="btn-restart-pause" class="cyber-btn secondary">
+          <span>RESTART</span>
+        </button>
+        <button class="icon-btn btn-mute" title="Toggle Sound">
+          🔊
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Race Results / Game Over Modal -->
+  <div id="results-modal" class="screen-modal hidden">
+    <div class="modal-content">
+      <h2 id="results-title" class="game-title" style="font-size: 2.4rem;">RACE FINISHED!</h2>
+      <p class="game-subtitle">TELEMETRY DEPLOYED</p>
+
+      <div class="stats-grid" style="margin: 20px 0;">
+        <div class="hud-pill">
+          <span class="hud-label">FINAL POSITION</span>
+          <span id="res-pos" class="hud-value position-badge">1ST</span>
+        </div>
+        <div class="hud-pill">
+          <span class="hud-label">TOTAL SCORE</span>
+          <span id="res-score" class="hud-value">0</span>
+        </div>
+        <div class="hud-pill">
+          <span class="hud-label">CREDITS EARNED</span>
+          <span id="res-coins" class="hud-value" style="color: var(--neon-yellow);">+150</span>
+        </div>
+        <div class="hud-pill">
+          <span class="hud-label">RACE TIME</span>
+          <span id="res-time" class="hud-value" style="color: var(--neon-cyan);">0.0s</span>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-restart-results" class="cyber-btn">
+          <span>RACE AGAIN</span>
+        </button>
+        <button id="btn-menu-results" class="cyber-btn secondary">
+          <span>MAIN MENU</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Three.js CDN & Game Engine Script -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
+
