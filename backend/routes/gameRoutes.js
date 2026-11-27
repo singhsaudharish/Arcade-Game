@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import express from "express";
-import { handleUpload } from "@vercel/blob/client";
+import { handleUploadPresigned } from "@vercel/blob/client";
+import { issueSignedToken } from "@vercel/blob";
 
 import {
   getPublishedGames,
@@ -78,128 +79,98 @@ router.post("/upload-session", protect, adminOnly, (req, res) => {
 });
 
 
+
 router.post(
   "/upload-token",
- (req, res, next) => {
-  // Vercel verifies the signature of completion callbacks.
-  if (req.body?.type === "blob.upload-completed") {
-    return next();
-  }
-
-  try {
-    const secret = process.env.BLOB_UPLOAD_SECRET;
-
-    if (!secret) {
-      return res.status(500).json({
-        success: false,
-        message: "Blob upload security is not configured."
-      });
-    }
-
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return res.status(401).json({
-        success: false,
-        message: "Upload authorization required."
-      });
-    }
-
-    const token = authHeader.slice(7);
-
-    const decoded = jwt.verify(token, secret, {
-      issuer: "arcade-zone"
-    });
-
-    if (
-      decoded.role !== "admin" ||
-      decoded.scope !== "blob:upload" ||
-      !decoded.sub
-    ) {
-      return res.status(403).json({
-        success: false,
-        message: "Invalid upload authorization."
-      });
-    }
-
-    req.player = {
-      _id: decoded.sub,
-      role: decoded.role
-    };
-
-    return next();
-  } catch (error) {
-    return res.status(401).json({
-      success: false,
-      message: "Upload authorization expired or invalid."
-    });
-  }
-},
-
-  
   async (req, res) => {
     try {
-      const jsonResponse = await handleUpload({
+      const jsonResponse = await handleUploadPresigned({
         body: req.body,
         request: req,
 
-        onBeforeGenerateToken: async (pathname) => {
+        getSignedToken: async (pathname, clientPayload) => {
+          // Validate the application's short-lived upload JWT.
+          const secret = process.env.BLOB_UPLOAD_SECRET;
+
+          if (!secret) {
+            throw new Error("Blob upload security is not configured.");
+          }
+
+          if (!clientPayload) {
+            throw new Error("Upload authorization required.");
+          }
+
+          const decoded = jwt.verify(clientPayload, secret, {
+            issuer: "arcade-zone"
+          });
+
+          if (
+            decoded.role !== "admin" ||
+            decoded.scope !== "blob:upload" ||
+            !decoded.sub
+          ) {
+            throw new Error("Invalid upload authorization.");
+          }
+
+          // Validate the requested storage path.
           const validPath =
             /^arcade-games\/[a-z0-9-]+\/[a-zA-Z0-9._/-]+$/.test(pathname);
 
-          if (!validPath) {
-            throw new Error("Invalid game file path.");
-          }
-
           if (
+            !validPath ||
             pathname.includes("..") ||
             pathname.includes("//") ||
             pathname.startsWith("/")
           ) {
-            throw new Error("Unsafe file path.");
+            throw new Error("Invalid or unsafe game file path.");
           }
 
-          
-            const allowedTypes = [
-  "text/html",
-  "text/css",
-  "text/javascript",
-  "application/javascript",
-  "application/json",
-  "text/plain",
-  "application/xml",
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-  "image/svg+xml",
-  "image/x-icon",
-  "audio/mpeg",
-  "audio/ogg",
-  "audio/wav",
-  "audio/mp4",
-  "video/mp4",
-  "video/webm",
-  "font/woff",
-  "font/woff2",
-  "font/ttf",
-  "font/otf",
-  "application/wasm",
-  "model/gltf-binary",
-  "model/gltf+json",
-  "application/pdf",
-  "application/octet-stream"
-];
+          const allowedTypes = [
+            "text/html",
+            "text/css",
+            "text/javascript",
+            "application/javascript",
+            "application/json",
+            "text/plain",
+            "application/xml",
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "image/svg+xml",
+            "image/x-icon",
+            "audio/mpeg",
+            "audio/ogg",
+            "audio/wav",
+            "audio/mp4",
+            "video/mp4",
+            "video/webm",
+            "font/woff",
+            "font/woff2",
+            "font/ttf",
+            "font/otf",
+            "application/wasm",
+            "model/gltf-binary",
+            "model/gltf+json",
+            "application/pdf",
+            "application/octet-stream"
+          ];
+
+          // Generate a short-lived, path-scoped OIDC-compatible token.
+          const token = await issueSignedToken({
+            pathname,
+            operations: ["put"],
+            validUntil: Date.now() + 5 * 60 * 1000
+          });
 
           return {
-            allowedContentTypes: allowedTypes,
-            maximumSizeInBytes: 25 * 1024 * 1024,
-            addRandomSuffix: false,
-
-            tokenPayload: JSON.stringify({
-              uploadedBy: String(req.player._id),
-              role: req.player.role
-            })
+            token,
+            urlOptions: {
+              access: "public",
+              allowedContentTypes: allowedTypes,
+              maximumSizeInBytes: 25 * 1024 * 1024,
+              addRandomSuffix: false
+            }
           };
         },
 
@@ -219,6 +190,7 @@ router.post(
     }
   }
 );
+
 
 // =========================================
 // PUBLIC: GET ONE GAME

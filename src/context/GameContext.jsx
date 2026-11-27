@@ -9,7 +9,7 @@ import React, {
 
 import { INITIAL_GAMES } from "../data/games";
 import JSZip from "jszip";
-import { upload } from "@vercel/blob/client";
+import { uploadPresigned } from "@vercel/blob/client";
 
 const GameContext = createContext();
 
@@ -291,14 +291,12 @@ if (!session.uploadToken) {
 
     const pathname = `${blobPrefix}/${file.path}`;
 
-    const uploadedBlob = await upload(pathname, blob, {
+    const uploadedBlob = await uploadPresigned(pathname, blob, {
   access: "public",
   handleUploadUrl: `${API_URL}/games/upload-token`,
   contentType: getContentType(file.path),
 
-  headers: {
-    Authorization: `Bearer ${session.uploadToken}`
-  },
+  clientPayload: session.uploadToken,
 
   onUploadProgress: (progress) => {
     if (typeof newGame.onProgress === "function") {
