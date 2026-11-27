@@ -9,10 +9,11 @@ import React, {
 
 const AuthContext = createContext(null);
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+const API_URL = (
+  import.meta.env.VITE_API_URL || "http://localhost:5000/api"
+).replace(/\/+$/, "");
 
 // Guest profile shown when nobody is logged in.
-// This is UI-only data, not an authenticated account.
 const guestPlayer = {
   id: null,
   gamerTag: "CYBER_RUNNER_99",
@@ -73,13 +74,18 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   // Common API request helper.
-  // credentials: "include" sends the HttpOnly authentication cookie.
   const apiRequest = useCallback(async (endpoint, options = {}) => {
-    const response = await fetch(`${API_URL}${endpoint}`, {
+    const normalizedEndpoint = endpoint.startsWith("/")
+      ? endpoint
+      : `/${endpoint}`;
+
+    const response = await fetch(`${API_URL}${normalizedEndpoint}`, {
       ...options,
       credentials: "include",
       headers: {
-        "Content-Type": "application/json",
+        ...(options.body instanceof FormData
+          ? {}
+          : { "Content-Type": "application/json" }),
         ...(options.headers || {})
       }
     });
@@ -93,13 +99,13 @@ export const AuthProvider = ({ children }) => {
     return data;
   }, []);
 
-  // Restore an existing login session when the app opens.
+  // Restore existing login session.
   useEffect(() => {
     let active = true;
 
     const restoreSession = async () => {
       try {
-        const data = await apiRequest("/api/auth/me");
+        const data = await apiRequest("/auth/me");
 
         if (!active) return;
 
@@ -122,10 +128,10 @@ export const AuthProvider = ({ children }) => {
     };
   }, [apiRequest]);
 
-  // Register a new player.
+  // Register player.
   const register = async (formData) => {
     try {
-      const data = await apiRequest("/api/auth/register", {
+      const data = await apiRequest("/auth/register", {
         method: "POST",
         body: JSON.stringify({
           username: formData.username,
@@ -146,10 +152,10 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Login an existing player.
+  // Login player.
   const login = async (email, password) => {
     try {
-      const data = await apiRequest("/api/auth/login", {
+      const data = await apiRequest("/auth/login", {
         method: "POST",
         body: JSON.stringify({ email, password })
       });
@@ -166,8 +172,7 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Admin login uses the same backend authentication.
-  // An account must already have the admin role in MongoDB.
+  // Admin login.
   const loginAdmin = async (email, password) => {
     const result = await login(email, password);
 
@@ -183,10 +188,10 @@ export const AuthProvider = ({ children }) => {
     return true;
   };
 
-  // Logout and clear the server authentication cookie.
+  // Logout.
   const logout = async (showMessage = true) => {
     try {
-      await apiRequest("/api/auth/logout", {
+      await apiRequest("/auth/logout", {
         method: "POST"
       });
     } catch (error) {
@@ -203,12 +208,10 @@ export const AuthProvider = ({ children }) => {
 
   const logoutAdmin = () => logout();
 
-
-
-  // Save profile changes permanently in MongoDB.
+  // Save profile in MongoDB.
   const updateProfile = async (updates) => {
     try {
-      const data = await apiRequest("/api/auth/profile", {
+      const data = await apiRequest("/auth/profile", {
         method: "PATCH",
         body: JSON.stringify({
           username: updates.username,
@@ -235,8 +238,7 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Temporary client-side profile updates for existing UI components.
-  // These updates are not yet synchronized with MongoDB.
+  // Temporary client-side profile updates.
   const updatePlayer = (updates) => {
     setPlayer((previous) => ({
       ...previous,
@@ -247,7 +249,6 @@ export const AuthProvider = ({ children }) => {
   };
 
   // Temporary local XP update.
-  // A secure server-side score/XP endpoint will replace this later.
   const addXp = (amount) => {
     if (!isAuthenticated || !Number.isFinite(amount) || amount <= 0) {
       return;
@@ -275,22 +276,21 @@ export const AuthProvider = ({ children }) => {
   return (
     <AuthContext.Provider
       value={{
-  player,
-  isAdmin,
-  isAuthenticated,
-  authLoading,
-  register,
-  login,
-  loginAdmin,
-  logout,
-  logoutAdmin,
-  updatePlayer,
-  updateProfile,
-  addXp,
-  toast,
-  showToast
-}}
-      
+        player,
+        isAdmin,
+        isAuthenticated,
+        authLoading,
+        register,
+        login,
+        loginAdmin,
+        logout,
+        logoutAdmin,
+        updatePlayer,
+        updateProfile,
+        addXp,
+        toast,
+        showToast
+      }}
     >
       {children}
     </AuthContext.Provider>
