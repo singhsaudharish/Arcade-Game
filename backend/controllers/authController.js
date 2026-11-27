@@ -14,18 +14,20 @@ const loginSchema = z.object({
   password: z.string().min(1).max(72)
 });
 
+const isProduction = process.env.NODE_ENV === "production";
+
 const cookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
+  secure: isProduction,
+  sameSite: isProduction ? "none" : "lax",
   path: "/",
   maxAge: 15 * 60 * 1000
 };
 
 const adminDeviceCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "strict",
+  secure: isProduction,
+  sameSite: isProduction ? "none" : "strict",
   path: "/",
   maxAge: 365 * 24 * 60 * 60 * 1000
 };

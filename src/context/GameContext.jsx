@@ -8,17 +8,25 @@ import React, {
 } from "react";
 
 import { INITIAL_GAMES } from "../data/games";
+import JSZip from "jszip";
+import { upload } from "@vercel/blob/client";
 
 const GameContext = createContext();
 
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const API_URL = (
+  import.meta.env.VITE_API_URL || "http://localhost:5000/api"
+).replace(/\/$/, "");
 
 const STORAGE_KEYS = {
   games: "arcade_games",
   favorites: "arcade_favorites",
   recent: "arcade_recent"
 };
+
+const MAX_ZIP_SIZE = 50 * 1024 * 1024;
+const MAX_EXTRACTED_SIZE = 200 * 1024 * 1024;
+const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_FILES = 300;
 
 // Read saved data safely
 const readStorage = (key, fallback) => {
@@ -75,6 +83,270 @@ const apiRequest = async (endpoint, options = {}) => {
   }
 
   return data;
+};
+
+// Create a safe game slug
+const createSlug = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "") || "new-game";
+
+// Generate a unique upload folder
+const createUploadId = () => {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+// Determine the MIME type of a game asset
+const getContentType = (filename) => {
+  const extension = filename.split(".").pop()?.toLowerCase();
+
+  const types = {
+    html: "text/html",
+    htm: "text/html",
+    css: "text/css",
+    js: "text/javascript",
+    mjs: "text/javascript",
+    cjs: "text/javascript",
+    json: "application/json",
+    map: "application/json",
+    txt: "text/plain",
+    xml: "application/xml",
+    svg: "image/svg+xml",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    ico: "image/x-icon",
+    mp3: "audio/mpeg",
+    ogg: "audio/ogg",
+    wav: "audio/wav",
+    mp4: "video/mp4",
+    webm: "video/webm",
+    woff: "font/woff",
+    woff2: "font/woff2",
+    ttf: "font/ttf",
+    otf: "font/otf",
+    glb: "model/gltf-binary",
+    gltf: "model/gltf+json",
+    wasm: "application/wasm",
+    pdf: "application/pdf"
+  };
+
+  return types[extension] || "application/octet-stream";
+};
+
+// Validate ZIP entry paths
+const validateZipPath = (originalPath) => {
+  const filePath = String(originalPath || "").replace(/\\/g, "/");
+
+  if (
+    !filePath ||
+    filePath.startsWith("/") ||
+    /^[a-zA-Z]:/.test(filePath) ||
+    filePath.includes("\0")
+  ) {
+    throw new Error("The ZIP contains an unsafe file path.");
+  }
+
+  const segments = filePath.split("/");
+
+  if (
+    segments.some(
+      (segment) =>
+        !segment ||
+        segment === "." ||
+        segment === ".." ||
+        !/^[a-zA-Z0-9._-]+$/.test(segment)
+    )
+  ) {
+    throw new Error(
+      "ZIP filenames must use letters, numbers, dots, underscores and hyphens. Please rename files containing spaces or special characters."
+    );
+  }
+
+  return filePath;
+};
+
+// Extract and upload a ZIP game directly to Vercel Blob
+const uploadZipGame = async (newGame) => {
+  const zipFile = newGame.gameFile;
+
+  if (!(zipFile instanceof File)) {
+    throw new Error("Please select a valid ZIP file.");
+  }
+
+  if (!zipFile.name.toLowerCase().endsWith(".zip")) {
+    throw new Error("Only ZIP game files are supported.");
+  }
+
+  if (zipFile.size > MAX_ZIP_SIZE) {
+    throw new Error("The ZIP file must not exceed 50 MB.");
+  }
+
+  if (zipFile.size === 0) {
+    throw new Error("The selected ZIP file is empty.");
+  }
+
+  const zip = await JSZip.loadAsync(zipFile, {
+    checkCRC32: true
+  });
+
+  const entries = Object.values(zip.files).filter(
+    (entry) => !entry.dir
+  );
+
+  if (entries.length === 0) {
+    throw new Error("The ZIP archive contains no files.");
+  }
+
+  if (entries.length > MAX_FILES) {
+    throw new Error("A game can contain a maximum of 300 files.");
+  }
+
+  let totalSize = 0;
+
+  const files = entries.map((entry) => {
+    const safePath = validateZipPath(entry.name);
+    const expectedSize = entry._data?.uncompressedSize;
+
+    if (
+      Number.isFinite(expectedSize) &&
+      expectedSize > MAX_FILE_SIZE
+    ) {
+      throw new Error(
+        `File "${safePath}" exceeds the 25 MB individual file limit.`
+      );
+    }
+
+    if (Number.isFinite(expectedSize)) {
+      totalSize += expectedSize;
+    }
+
+    return {
+      entry,
+      path: safePath
+    };
+  });
+
+  if (totalSize > MAX_EXTRACTED_SIZE) {
+    throw new Error("The extracted game must not exceed 200 MB.");
+  }
+
+  const indexFiles = files.filter(
+    (file) => file.path.toLowerCase().split("/").pop() === "index.html"
+  );
+
+  if (indexFiles.length === 0) {
+    throw new Error(
+      "No index.html file was found. Your game ZIP must include an index.html file."
+    );
+  }
+
+  // Prefer the shortest index.html path if multiple exist.
+  const indexFile = [...indexFiles].sort(
+    (a, b) => a.path.length - b.path.length
+  )[0];
+
+  const slug = createSlug(newGame.title);
+  const uploadFolder = `${slug}-${createUploadId()}`;
+  const blobPrefix = `arcade-games/${uploadFolder}`;
+
+  const blobUrls = [];
+  let gameUrl = "";
+  let actualTotalSize = 0;
+
+  const uploadEndpoint = `${API_URL}/games/upload-token`;
+
+  // Upload files sequentially to avoid overwhelming the browser.
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+
+    const session = await apiRequest("/games/upload-session", {
+  method: "POST"
+});
+
+if (!session.uploadToken) {
+  throw new Error("Could not authorize game upload.");
+}
+    const blob = await file.entry.async("blob");
+
+    if (blob.size > MAX_FILE_SIZE) {
+      throw new Error(
+        `File "${file.path}" exceeds the 25 MB individual file limit.`
+      );
+    }
+
+    actualTotalSize += blob.size;
+
+    if (actualTotalSize > MAX_EXTRACTED_SIZE) {
+      throw new Error("The extracted game exceeds the 200 MB limit.");
+    }
+
+    const pathname = `${blobPrefix}/${file.path}`;
+
+    const uploadedBlob = await upload(pathname, blob, {
+  access: "public",
+  handleUploadUrl: `${API_URL}/games/upload-token`,
+  contentType: getContentType(file.path),
+
+  headers: {
+    Authorization: `Bearer ${session.uploadToken}`
+  },
+
+  onUploadProgress: (progress) => {
+    if (typeof newGame.onProgress === "function") {
+      newGame.onProgress(progress);
+    }
+  }
+});
+    blobUrls.push(uploadedBlob.url);
+
+    if (file.path === indexFile.path) {
+      gameUrl = uploadedBlob.url;
+    }
+  }
+
+  if (!gameUrl) {
+    throw new Error("The game's index.html file could not be uploaded.");
+  }
+
+  // Save game metadata and uploaded asset URLs in MongoDB.
+  const payload = {
+    ...newGame,
+    title: newGame.title,
+    gameUrl,
+    blobPrefix,
+    blobUrls,
+    originalFilename: zipFile.name,
+    fileSize: actualTotalSize,
+    tags: newGame.tags || [],
+    controls: newGame.controls || [],
+    storageType: "upload"
+  };
+
+  delete payload.gameFile;
+  delete payload.onProgress;
+  delete payload._id;
+  delete payload.id;
+  delete payload.slug;
+
+  const data = await apiRequest("/games/blob", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+
+  if (!data?.game) {
+    throw new Error("The backend did not return the created game.");
+  }
+
+  return data.game;
 };
 
 export const GameProvider = ({ children }) => {
@@ -242,35 +514,19 @@ export const GameProvider = ({ children }) => {
 
   // Add a game
   const addGame = async (newGame) => {
-    const slug = newGame.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "");
+    const slug = createSlug(newGame.title);
 
     let data;
 
-    // ZIP upload
+    // ZIP upload through Vercel Blob
     if (newGame.gameFile instanceof File) {
-      const formData = new FormData();
+      const uploadedGame = await uploadZipGame(newGame);
 
-      Object.entries({
-        ...newGame,
-        tags: JSON.stringify(newGame.tags || []),
-        controls: JSON.stringify(newGame.controls || [])
-      }).forEach(([key, value]) => {
-        if (key === "gameFile") return;
-        if (value !== undefined && value !== null) {
-          formData.append(key, value);
-        }
-      });
-
-      formData.append("gameZip", newGame.gameFile);
-
-      data = await apiRequest("/games/upload", {
-        method: "POST",
-        body: formData
-      });
+      data = {
+        game: uploadedGame
+      };
     }
+
     // Hosted HTTPS game
     else if (
       typeof newGame.gameUrl === "string" &&
@@ -283,12 +539,14 @@ export const GameProvider = ({ children }) => {
       };
 
       delete payload.gameFile;
+      delete payload.onProgress;
 
       data = await apiRequest("/games", {
         method: "POST",
         body: JSON.stringify(payload)
       });
     }
+
     // Local game (frontend-only until migrated)
     else {
       const localGame = {

@@ -195,6 +195,19 @@ const gameSchema = new mongoose.Schema(
       default: ""
     },
 
+    // Vercel Blob storage folder for this game
+blobPrefix: {
+  type: String,
+  default: "",
+  maxlength: 500
+},
+
+// Permanent public URLs of all uploaded game assets
+blobUrls: {
+  type: [String],
+  default: []
+},
+
     fileSize: {
       type: Number,
       default: 0,

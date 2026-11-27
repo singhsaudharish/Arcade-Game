@@ -1,5 +1,6 @@
 
 import Game from "../models/Game.js";
+import { del } from "@vercel/blob";
 import {
   validateAndExtractZip,
   cleanupUploadedZip
@@ -50,13 +51,8 @@ const validateHostedUrl = (value) => {
   try {
     const url = new URL(value);
 
-    if (url.protocol !== "https:") {
-      return false;
-    }
-
-    if (url.username || url.password) {
-      return false;
-    }
+    if (url.protocol !== "https:") return false;
+    if (url.username || url.password) return false;
 
     if (
       url.hostname === "localhost" ||
@@ -93,7 +89,6 @@ const findIndexHtml = async (directory) => {
 
     if (entry.isDirectory()) {
       const result = await findIndexHtml(fullPath);
-
       if (result) return result;
     }
   }
@@ -158,7 +153,9 @@ export const getPublishedGames = async (req, res) => {
       published: true,
       isActive: true
     })
-      .select("-uploadPath -originalFilename -fileSize -checksum")
+      .select(
+        "-uploadPath -originalFilename -fileSize -checksum -blobPrefix -blobUrls"
+      )
       .sort({ createdAt: -1 })
       .lean();
 
@@ -169,7 +166,6 @@ export const getPublishedGames = async (req, res) => {
     });
   } catch (error) {
     console.error("Get published games error:", error);
-
     return sendError(res, 500, "Unable to load games.");
   }
 };
@@ -185,7 +181,9 @@ export const getPublishedGame = async (req, res) => {
       published: true,
       isActive: true
     })
-      .select("-uploadPath -originalFilename -fileSize -checksum")
+      .select(
+        "-uploadPath -originalFilename -fileSize -checksum -blobPrefix -blobUrls"
+      )
       .lean();
 
     if (!game) {
@@ -198,7 +196,6 @@ export const getPublishedGame = async (req, res) => {
     });
   } catch (error) {
     console.error("Get game error:", error);
-
     return sendError(res, 500, "Unable to load this game.");
   }
 };
@@ -220,7 +217,6 @@ export const getAdminGames = async (req, res) => {
     });
   } catch (error) {
     console.error("Get admin games error:", error);
-
     return sendError(res, 500, "Unable to load admin games.");
   }
 };
@@ -275,7 +271,135 @@ export const createHostedGame = async (req, res) => {
 };
 
 /* =========================================
-   ADMIN: UPLOAD ZIP GAME
+   ADMIN: CREATE GAME FROM VERCEL BLOB ASSETS
+========================================= */
+
+export const createBlobGame = async (req, res) => {
+  try {
+    const {
+      title,
+      gameUrl,
+      blobPrefix,
+      blobUrls,
+      originalFilename,
+      fileSize,
+      checksum
+    } = req.body;
+
+    if (typeof title !== "string" || !title.trim()) {
+      return sendError(res, 400, "Game title is required.");
+    }
+
+    if (
+      typeof blobPrefix !== "string" ||
+      !/^arcade-games\/[a-z0-9-]{3,160}$/.test(blobPrefix)
+    ) {
+      return sendError(res, 400, "Invalid game storage folder.");
+    }
+
+    if (
+      !Array.isArray(blobUrls) ||
+      blobUrls.length < 1 ||
+      blobUrls.length > 300
+    ) {
+      return sendError(
+        res,
+        400,
+        "The game must contain between 1 and 300 files."
+      );
+    }
+
+    const normalizedUrls = [...new Set(blobUrls)];
+
+    if (normalizedUrls.length !== blobUrls.length) {
+      return sendError(res, 400, "Duplicate game asset URLs are not allowed.");
+    }
+
+    const validBlobUrl = (value) => {
+      try {
+        if (typeof value !== "string") return false;
+
+        const url = new URL(value);
+        const decodedPath = decodeURIComponent(url.pathname);
+
+        return (
+          url.protocol === "https:" &&
+          url.hostname.endsWith(".public.blob.vercel-storage.com") &&
+          decodedPath.startsWith(`/${blobPrefix}/`) &&
+          !decodedPath.includes("..")
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    if (!normalizedUrls.every(validBlobUrl)) {
+      return sendError(res, 400, "One or more game asset URLs are invalid.");
+    }
+
+    if (
+      typeof gameUrl !== "string" ||
+      !normalizedUrls.includes(gameUrl) ||
+      !gameUrl.toLowerCase().split("?")[0].endsWith("/index.html")
+    ) {
+      return sendError(
+        res,
+        400,
+        "A valid uploaded index.html file is required."
+      );
+    }
+
+    const parsedFileSize = Number(fileSize);
+
+    if (
+      !Number.isFinite(parsedFileSize) ||
+      parsedFileSize < 1 ||
+      parsedFileSize > 200 * 1024 * 1024
+    ) {
+      return sendError(
+        res,
+        400,
+        "The extracted game size must not exceed 200 MB."
+      );
+    }
+
+    const id = await makeUniqueId(title);
+    const slug = id;
+
+    const game = await Game.create({
+      id,
+      slug,
+      ...buildGameData(req.body),
+      gameType: "iframe",
+      gameUrl,
+      storageType: "upload",
+      originalFilename: String(originalFilename || "game.zip").slice(0, 255),
+      uploadPath: "",
+      fileSize: parsedFileSize,
+      checksum: String(checksum || "").slice(0, 128),
+      blobPrefix,
+      blobUrls: normalizedUrls,
+      createdBy: req.player._id
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Game assets saved and game published successfully.",
+      game
+    });
+  } catch (error) {
+    console.error("Create Blob game error:", error);
+
+    if (error.code === 11000) {
+      return sendError(res, 409, "A game with this identifier already exists.");
+    }
+
+    return sendError(res, 500, "Unable to save the uploaded game.");
+  }
+};
+
+/* =========================================
+   ADMIN: LEGACY ZIP GAME UPLOAD
 ========================================= */
 
 export const uploadGame = async (req, res) => {
@@ -455,7 +579,6 @@ export const updateGame = async (req, res) => {
     });
   } catch (error) {
     console.error("Update game error:", error);
-
     return sendError(res, 500, "Unable to update game.");
   }
 };
@@ -481,16 +604,22 @@ export const deleteGame = async (req, res) => {
     }
 
     if (game.storageType === "upload") {
-      const safeDirectory = path.resolve(UPLOADS_ROOT, game.id);
+      // New uploads are stored in Vercel Blob.
+      if (Array.isArray(game.blobUrls) && game.blobUrls.length > 0) {
+        await del(game.blobUrls);
+      } else {
+        // Support cleanup for older locally stored game uploads.
+        const safeDirectory = path.resolve(UPLOADS_ROOT, game.id);
 
-      if (!safeDirectory.startsWith(UPLOADS_ROOT + path.sep)) {
-        return sendError(res, 400, "Invalid game storage path.");
+        if (!safeDirectory.startsWith(UPLOADS_ROOT + path.sep)) {
+          return sendError(res, 400, "Invalid game storage path.");
+        }
+
+        await fs.promises.rm(safeDirectory, {
+          recursive: true,
+          force: true
+        });
       }
-
-      await fs.promises.rm(safeDirectory, {
-        recursive: true,
-        force: true
-      });
     }
 
     await Game.deleteOne({ _id: game._id });
@@ -501,7 +630,6 @@ export const deleteGame = async (req, res) => {
     });
   } catch (error) {
     console.error("Delete game error:", error);
-
     return sendError(res, 500, "Unable to delete game.");
   }
 };
