@@ -11,7 +11,8 @@ import {
   createBlobGame,
   uploadGame,
   updateGame,
-  deleteGame
+  deleteGame,
+  serveGameAsset
 } from "../controllers/gameController.js";
 
 import { uploadGameZip } from "../middleware/uploadMiddleware.js";
@@ -192,6 +193,8 @@ router.post(
 );
 
 
+// PUBLIC: SERVE UPLOADED GAME FILES
+router.get("/:id/assets/*assetPath", serveGameAsset);
 // =========================================
 // PUBLIC: GET ONE GAME
 // =========================================

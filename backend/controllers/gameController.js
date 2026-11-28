@@ -137,6 +137,43 @@ const makeUniqueId = async (title) => {
   return id;
 };
 
+
+const getPublicGameData = (game) => {
+  if (
+    game.storageType !== "upload" ||
+    !game.blobPrefix ||
+    !game.gameUrl
+  ) {
+    return game;
+  }
+
+  try {
+    const url = new URL(game.gameUrl);
+    const pathname = decodeURIComponent(url.pathname);
+    const prefix = `/${game.blobPrefix}/`;
+
+    if (!pathname.startsWith(prefix)) {
+      return game;
+    }
+
+    const assetPath = pathname.slice(prefix.length);
+
+    const encodedPath = assetPath
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/");
+
+    return {
+      ...game,
+      gameUrl: `/api/games/${encodeURIComponent(game.id)}/assets/${encodedPath}`
+    };
+  } catch {
+    return game;
+  }
+};
+
+
+
 const sendError = (res, status, message) =>
   res.status(status).json({
     success: false,
@@ -154,7 +191,7 @@ export const getPublishedGames = async (req, res) => {
       isActive: true
     })
       .select(
-        "-uploadPath -originalFilename -fileSize -checksum -blobPrefix -blobUrls"
+        "-uploadPath -originalFilename -fileSize -checksum -blobUrls"
       )
       .sort({ createdAt: -1 })
       .lean();
@@ -162,7 +199,7 @@ export const getPublishedGames = async (req, res) => {
     return res.json({
       success: true,
       count: games.length,
-      games
+      games: games.map(getPublicGameData)
     });
   } catch (error) {
     console.error("Get published games error:", error);
@@ -182,7 +219,7 @@ export const getPublishedGame = async (req, res) => {
       isActive: true
     })
       .select(
-        "-uploadPath -originalFilename -fileSize -checksum -blobPrefix -blobUrls"
+        "-uploadPath -originalFilename -fileSize -checksum -blobUrls"
       )
       .lean();
 
@@ -192,7 +229,7 @@ export const getPublishedGame = async (req, res) => {
 
     return res.json({
       success: true,
-      game
+      game: getPublicGameData(game)
     });
   } catch (error) {
     console.error("Get game error:", error);
@@ -631,5 +668,133 @@ export const deleteGame = async (req, res) => {
   } catch (error) {
     console.error("Delete game error:", error);
     return sendError(res, 500, "Unable to delete game.");
+  }
+};
+
+
+
+/* =========================================
+   PUBLIC: SERVE VERCEL BLOB GAME ASSETS
+========================================= */
+
+export const serveGameAsset = async (req, res) => {
+  try {
+    const game = await Game.findOne({
+      id: req.params.id,
+      published: true,
+      isActive: true,
+      storageType: "upload"
+    }).select("blobPrefix blobUrls").lean();
+
+    if (!game || !game.blobPrefix || !Array.isArray(game.blobUrls)) {
+      return res.status(404).send("Game not found.");
+    }
+
+    // Express 5 wildcard parameters can be arrays.
+    const assetPath = Array.isArray(req.params.assetPath)
+      ? req.params.assetPath.join("/")
+      : String(req.params.assetPath || "");
+
+    // Reject unsafe paths.
+    const segments = assetPath.split("/");
+
+    if (
+      !assetPath ||
+      segments.some(segment =>
+        !segment ||
+        segment === "." ||
+        segment === ".." ||
+        segment.includes("\\") ||
+        segment.includes("\0")
+      )
+    ) {
+      return res.status(400).send("Invalid game asset path.");
+    }
+
+    const expectedPath =
+      `/${game.blobPrefix}/${assetPath}`;
+
+    // Only serve files registered for this particular game.
+    const assetUrl = game.blobUrls.find(value => {
+      try {
+        const url = new URL(value);
+
+        return (
+          url.protocol === "https:" &&
+          url.hostname.endsWith(".public.blob.vercel-storage.com") &&
+          decodeURIComponent(url.pathname) === expectedPath
+        );
+      } catch {
+        return false;
+      }
+    });
+
+    if (!assetUrl) {
+      return res.status(404).send("Game asset not found.");
+    }
+
+    const upstream = await fetch(assetUrl);
+
+    if (!upstream.ok) {
+      return res.status(upstream.status).send(
+        "Unable to load game asset."
+      );
+    }
+
+    const extension = path.extname(assetPath).toLowerCase();
+
+    const mimeTypes = {
+      ".html": "text/html; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".mjs": "text/javascript; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".txt": "text/plain; charset=utf-8",
+      ".xml": "application/xml; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".webp": "image/webp",
+      ".gif": "image/gif",
+      ".ico": "image/x-icon",
+      ".mp3": "audio/mpeg",
+      ".ogg": "audio/ogg",
+      ".wav": "audio/wav",
+      ".mp4": "video/mp4",
+      ".webm": "video/webm",
+      ".woff": "font/woff",
+      ".woff2": "font/woff2",
+      ".ttf": "font/ttf",
+      ".otf": "font/otf",
+      ".wasm": "application/wasm"
+    };
+
+    const contentType =
+      mimeTypes[extension] ||
+      upstream.headers.get("content-type") ||
+      "application/octet-stream";
+
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+
+    res.setHeader("Content-Type", contentType);
+    res.setHeader(
+      "Content-Disposition",
+      "inline"
+    );
+    res.setHeader(
+      "Cache-Control",
+      "public, max-age=3600"
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+
+    return res.status(200).send(buffer);
+
+  } catch (error) {
+    console.error("Serve game asset error:", error);
+
+    return res.status(500).send(
+      "Unable to serve game asset."
+    );
   }
 };
